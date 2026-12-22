@@ -1,0 +1,6 @@
+{
+  "navigationFallback": { "rewrite": "/index.html", "exclude": ["/assets/*", "/*.css", "/*.js", "/*.json", "/*.svg", "/*.png", "/*.ico", "/*.webmanifest"] },
+  "globalHeaders": { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "strict-origin-when-cross-origin" },
+  "mimeTypes": { ".webmanifest": "application/manifest+json" },
+  "routes": [ { "route": "/sw.js", "headers": { "Cache-Control": "no-cache" } } ]
+}

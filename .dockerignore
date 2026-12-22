@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!backend/
+!backend/*.py
+!backend/company_seeds.tsv
+!frontend/
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/vite.config.js
+!frontend/react/
+!frontend/react/**
+!frontend/public/
+!frontend/public/**

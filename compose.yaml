@@ -1,0 +1,16 @@
+services:
+  career-compass:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/career_compass.db
+      UPLOAD_DIR: /app/data/uploads
+      ALERT_DIR: /app/data/alerts
+    volumes:
+      - career-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  career-data:
