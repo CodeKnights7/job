@@ -13,17 +13,20 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from sqlalchemy import select, func, or_
-from .db import Session, init_db
+from sqlalchemy import select, func, or_, text as sql_text
+from .db import Session, init_db, engine
 from .models import Job, SourceRun, Resume, Application, Timeline, Contact, Tailored, now
 from .services import refresh_sources, match, source_overview, schedule
+from .security import EntraAuthenticationMiddleware, validate_production_settings
+from .storage import store
 
 DATA=Path(os.getenv('UPLOAD_DIR','./data/uploads')); DATA.mkdir(parents=True,exist_ok=True)
 @asynccontextmanager
 async def lifespan(app):
+    validate_production_settings()
     init_db()
     with Session() as db:
         seed_registry(db)
@@ -34,7 +37,10 @@ async def lifespan(app):
 app=FastAPI(title='Career Compass API',version='1.0.0',lifespan=lifespan)
 from .social import router as social_router, sync as sync_social
 app.include_router(social_router)
-app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['*'],allow_headers=['*'])
+app.add_middleware(EntraAuthenticationMiddleware)
+cors_origins=[origin.strip().rstrip('/') for origin in os.getenv('CORS_ORIGINS','http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8000').split(',') if origin.strip()]
+app.add_middleware(CORSMiddleware,allow_origins=cors_origins,allow_credentials=False,
+                   allow_methods=['GET','POST','PATCH','OPTIONS'],allow_headers=['Authorization','Content-Type'])
 
 class ImportJob(BaseModel):
     url:str=''; title:str='Imported job'; company:str='Unknown'; location:str='Unspecified'; description:str=''; source:str='manual'; salary_min:float|None=None; salary_max:float|None=None; currency:str='INR'
@@ -56,6 +62,13 @@ def country_matches(location:str,country:str)->bool:
 
 @app.get('/health')
 def health(): return {'ok':True,'service':'Career Compass','timezone':'Asia/Kolkata'}
+@app.get('/ready')
+def ready():
+    try:
+        with engine.connect() as connection: connection.execute(sql_text('SELECT 1'))
+        store.check_ready()
+    except Exception: raise HTTPException(503,'Required data services are unavailable')
+    return {'ready':True}
 @app.get('/api/dashboard')
 def dashboard():
     with Session() as d:
@@ -172,7 +185,7 @@ async def upload_resume(file:UploadFile=File(...)):
     if ext not in ('.pdf','.docx'): raise HTTPException(400,'Upload a PDF or DOCX')
     raw=await file.read(12*1024*1024+1)
     if len(raw)>12*1024*1024: raise HTTPException(413,'Maximum resume size is 12 MB')
-    safe=re.sub(r'[^\w.-]','_',Path(file.filename).name); dest=DATA/f'master_{uuid.uuid4().hex}_{safe}'
+    safe=re.sub(r'[^\w.-]','_',Path(file.filename).name); key=f'masters/{uuid.uuid4().hex}_{safe}'
     text=''
     try:
         if ext=='.pdf':
@@ -184,11 +197,11 @@ async def upload_resume(file:UploadFile=File(...)):
             doc=Document(io.BytesIO(raw)); text=packs.docx_text(doc)
     except Exception as e: raise HTTPException(422,f'Could not extract resume text: {e}')
     if not text.strip(): raise HTTPException(422,'Upload a document with selectable text')
-    dest.write_bytes(raw)
+    reference=store.save_bytes(key,raw,DATA)
     with Session() as d:
         prior=d.scalars(select(Resume).where(Resume.is_master==True)).all()
         for p in prior: p.is_master=False
-        row=Resume(filename=safe,path=str(dest.resolve()),extracted_text=text); d.add(row); d.flush(); index_resume(d,force=True); d.refresh(row)
+        row=Resume(filename=safe,path=reference,extracted_text=text); d.add(row); d.flush(); index_resume(d,force=True); d.refresh(row)
         return {'id':row.id,'filename':row.filename,'text':text,'uploaded':row.uploaded.isoformat(),'master_preserved':True}
 @app.get('/api/resume')
 def get_resume():
@@ -200,15 +213,16 @@ _pack_locks=[threading.Lock() for _ in range(32)]
 
 def pack_response(row, text=None):
     report=json.loads(row.report)
-    pdf=Path(row.resume_path)
-    docx=pdf.with_suffix('.docx')
-    if not docx.is_file() or not pdf.is_file():
+    pdf_ref=row.resume_path
+    docx_ref=store.sibling(pdf_ref,'.docx')
+    if not store.exists(docx_ref) or not store.exists(pdf_ref):
         raise HTTPException(404,'Saved documents are missing. Generate this pack again.')
-    preview=text or packs.docx_text(Document(docx))
+    from io import BytesIO
+    preview=text or packs.docx_text(Document(BytesIO(store.read_bytes(docx_ref))))
     email=re.search(r'[\w.\-+]+@[\w.\-]+\.[A-Za-z]{2,}',preview)
     fields={'Name':preview.splitlines()[0]} if preview.strip() else {}
     if email: fields['Email']=email.group()
-    return dict(report=report,fields=fields,approval_required=True,resume_path=str(pdf),docx_path=str(docx),
+    return dict(report=report,fields=fields,approval_required=True,resume_path=pdf_ref,docx_path=docx_ref,
                 pdf_url=f'/api/jobs/{row.job_id}/documents/pdf?version={row.id}',docx_url=f'/api/jobs/{row.job_id}/documents/docx?version={row.id}',
                 resume_text=preview,cover_letter=row.cover_letter,
                 **{key:report.get(key) for key in ('achievements','application_question','application_answer','application_answers','recruiter_draft')})
@@ -224,7 +238,7 @@ def prepare_pack(job_id,layout='ats',track=True):
         if j.closed or eligibility(j)['blocked']: raise HTTPException(409,'This job is closed or outside your eligibility rules')
         signature=hashlib.sha256(json.dumps([9,r.id,r.extracted_text,j.title,j.company,j.location,j.description,j.salary_min,j.salary_max,layout]).encode()).hexdigest()
         row=d.scalar(select(Tailored).where(Tailored.job_id==job_id,Tailored.report.contains(signature)).order_by(Tailored.id.desc()))
-        fresh=not row or not Path(row.resume_path).is_file() or not Path(row.resume_path).with_suffix('.docx').is_file()
+        fresh=not row or not store.exists(row.resume_path) or not store.exists(store.sibling(row.resume_path,'.docx'))
         if not fresh and track and os.getenv('GROQ_API_KEY'):
             previous=json.loads(row.report)
             fresh=bool(previous.get('matched_job_terms') and previous.get('ranking_method')=='Local matching' and not previous.get('reviewed_on_demand'))
@@ -245,7 +259,8 @@ def prepare_pack(job_id,layout='ats',track=True):
             try:
                 packs.write_ats(text,docx,pdf)
                 if layout=='original':
-                    source=Path(r.path)
+                    source=folder/('master'+Path(r.filename).suffix.lower())
+                    source.write_bytes(store.read_bytes(r.path))
                     try:
                         if source.suffix.lower()=='.docx':
                             _tailor_docx_in_original_layout(source,docx,summary)
@@ -267,7 +282,11 @@ def prepare_pack(job_id,layout='ats',track=True):
                         note='The original layout could not be exported safely. Both files use the single-column ATS layout.'
                 report=dict(signature=signature,internal_ats_estimate=score,matched_job_terms=matched,missing_or_unverified=missing,
                             eligibility=eligibility(j),ranking_method=method,reviewed_on_demand=track,tailoring_note=note,review_required=True,**material)
-                row=Tailored(job_id=job_id,resume_path=str(pdf.resolve()),cover_letter=letter,report=json.dumps(report))
+                key=f'tailored/{job_id}/{folder.name}/{stem}_Resume.pdf'
+                pdf_ref=store.save_bytes(key,pdf.read_bytes(),DATA)
+                store.save_bytes(store.sibling(key,'.docx'),docx.read_bytes(),DATA)
+                if store.blob_enabled: shutil.rmtree(folder,ignore_errors=True)
+                row=Tailored(job_id=job_id,resume_path=pdf_ref,cover_letter=letter,report=json.dumps(report))
                 d.add(row)
                 d.flush()
             except Exception:
@@ -391,12 +410,14 @@ def tailored_document(job_id:int,kind:str,version:int|None=None):
         if version is not None: query=query.where(Tailored.id==version)
         row=d.scalar(query.order_by(Tailored.id.desc()))
         if not row: raise HTTPException(404,'Tailored document not found')
-        base=Path(row.resume_path); path=base if kind=='pdf' else base.with_suffix('.docx')
-        if not path.is_file(): raise HTTPException(404,'Document file missing')
+        path=row.resume_path if kind=='pdf' else store.sibling(row.resume_path,'.docx')
+        if not store.exists(path): raise HTTPException(404,'Document file missing')
         report=json.loads(row.report)
         suffix='-master-layout' if 'master layout' in report.get('tailoring_note','').casefold() else '-ats'
-        filename=f'{path.stem}{suffix}{path.suffix}'
-        return FileResponse(path,filename=filename)
+        base_name=path[7:] if path.startswith('blob://') else path
+        filename=f'{Path(base_name).stem}{suffix}{Path(base_name).suffix}'
+        media='application/pdf' if kind=='pdf' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        return Response(content=store.read_bytes(path),media_type=media,headers={'Content-Disposition':f'attachment; filename="{filename}"'})
 @app.get('/api/applications')
 def applications():
     with Session() as d:

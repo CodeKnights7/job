@@ -13,7 +13,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 
 from .db import Session
 from .discovery import Page, identify
@@ -23,6 +24,9 @@ from .services import persist_results, canonical_url, clean, eligibility, employ
 from .roles import role_family
 
 router=APIRouter(prefix='/api/social')
+
+def dialect_insert(db,table):
+    return postgres_insert(table) if db.get_bind().dialect.name=='postgresql' else sqlite_insert(table)
 ROLES='AI Engineer,AI/ML Engineer,NLP Engineer,LLM Engineer,RAG Engineer,Agentic AI Engineer,Forward Deployed Engineer,Generative AI Engineer,Machine Learning Engineer'
 PHRASES="We're hiring,DM your resume,Refer candidates,Apply here,Send your CV"
 ROLE=re.compile(r'\b(?:(?:senior|principal|lead|applied)\s+)?(?:agentic AI|AI\s*[/&]\s*ML|AI product|generative AI|AI|machine learning|NLP|LLM|RAG|forward deployed|ML)\s+(?:engineers?|developers?)\b',re.I)
@@ -100,7 +104,7 @@ def save(text,url,source,author='',posted=''):
         fields=analyze(text)
         if source=='HN Who is hiring' and not HOTLIST.search(text) and fields['title']: fields['hiring']=True
         values=dict(key=key,url=url,source=source,content=text,author=author or fields['author'] or (old.author if old else ''),posted=posted or (old.posted if old else ''),fields=json.dumps(fields))
-        stmt=insert(HiringPost).values(**values)
+        stmt=dialect_insert(d,HiringPost).values(**values)
         d.execute(stmt.on_conflict_do_update(index_elements=['key'],set_={k:v for k,v in values.items() if k!='key'}))
         if source=='Indexed excerpt' and url:
             platform,board=identify(url)
@@ -184,7 +188,7 @@ def draft_job(key:str):
         destination=canonical_url(lead['application_url']) if lead['application_url'] else key
         identity='urn:hiring-post:'+hashlib.sha256(destination.encode()).hexdigest()
         with Session() as d:
-            stmt=insert(Job).values(url=identity,title=lead['title'],company=lead['company'] or 'Unknown',location=lead['location'],
+            stmt=dialect_insert(d,Job).values(url=identity,title=lead['title'],company=lead['company'] or 'Unknown',location=lead['location'],
                 description=lead['content'],source='social-lead',status='unverified lead',score=0,search_family='')
             d.execute(stmt.on_conflict_do_nothing(index_elements=['url']))
             row=d.scalar(select(Job).where(Job.url==identity))

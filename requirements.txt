@@ -11,3 +11,6 @@ reportlab>=4.2
 python-dotenv>=1.0
 Protego>=0.4,<1
 tzdata>=2024.1
+PyJWT[crypto]>=2.8,<3
+psycopg[binary]>=3.2,<4
+azure-storage-blob>=12.24,<13

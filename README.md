@@ -104,11 +104,69 @@ Invoke-RestMethod http://127.0.0.1:8000/api/sources/history
 
 For per-adapter commands, current per-company results and validation scope, see [the source report](SOURCE_STATUS.md). Live checks consume source requests. Respect provider refresh intervals, especially Remotive's six-hour interval.
 
-## Azure and mobile
+## Azure production deployment
 
-The repository includes a GitHub Actions workflow at `.github/workflows/azure-static-web-apps.yml`. Create an Azure Static Web App on the Free plan, add its deployment token to GitHub as `AZURE_STATIC_WEB_APPS_API_TOKEN`, and set the repository variable `VITE_API_BASE` to the FastAPI API's HTTPS origin. Push to `main`; the workflow builds `frontend/dist`. The `staticwebapp.config.json` is copied from `frontend/public` into that output. Azure's docs require the config in the app folder or build output; this workflow uses `app_location: frontend` and `output_location: dist`. [Azure configuration guide](https://learn.microsoft.com/en-us/azure/static-web-apps/configuration), [React deployment guide](https://learn.microsoft.com/en-us/azure/static-web-apps/deploy-react).
+This project now has a production backend path: Microsoft Entra access-token validation, PostgreSQL support, private Azure Blob file storage, exact CORS origins, and production startup checks. The backend refuses to start in `APP_ENV=production` if identity, PostgreSQL, Blob Storage, HTTPS CORS origins, or an explicit scheduler choice is missing. Local development stays on SQLite and local files.
 
-Static Web Apps hosts the React assets; it does not run this FastAPI process or provide durable SQLite storage. Keep SQLite and resume uploads on a persistent API host; a free static site alone is insufficient for the complete backend. Microsoft's current plan table lists a Free tier for static hosting, but quotas apply. [Azure plan details](https://learn.microsoft.com/en-us/azure/static-web-apps/plans). Open the deployed HTTPS site on Android/iOS and choose **Install app / Add to Home Screen**. The manifest and service worker are included. The current API has no authentication; do not expose it publicly with personal resume data until you add authentication and HTTPS.
+### 1. Create the Static Web App and note its URL
+
+Create an Azure Static Web App connected to this GitHub repository and `main`. Use app location `frontend`, leave API location blank, and set output location `dist`. The checked-in workflow is `.github/workflows/azure-static-web-apps.yml`; its `VITE_*` values are build-time public configuration. Azure's build settings describe these path values in the [Static Web Apps build guide](https://learn.microsoft.com/en-us/azure/static-web-apps/build-configuration?tabs=github-actions).
+
+Copy the generated HTTPS hostname, for example `https://<name>.azurestaticapps.net`. Add your custom domain later through **Settings → Custom domains** and include both origins in `CORS_ORIGINS` and the Entra SPA redirect URIs. Azure can issue HTTPS certificates for the generated and supported custom domains. [Custom-domain setup](https://learn.microsoft.com/en-us/azure/static-web-apps/custom-domain).
+
+### 2. Configure Microsoft Entra authentication
+
+Create one app registration for the API and one for the React single-page app:
+
+1. In the API registration, expose a delegated scope named `access_as_user`.
+2. In the SPA registration, add the Static Web Apps HTTPS URL as a **Single-page application** redirect URI, then add permission to the API scope and grant consent.
+3. Record the tenant ID, API application/client ID, SPA application/client ID, and the allowed user's Entra object ID.
+4. Configure the API registration to issue v2 access tokens; add the SPA client to the API's authorized client applications if your tenant requires it.
+
+Set these values in the backend environment: `ENTRA_TENANT_ID`, `ENTRA_API_CLIENT_ID`, `ENTRA_ALLOWED_CLIENT_ID` (the SPA client ID), `ENTRA_ALLOWED_USER_IDS` (comma-separated object IDs), and `ENTRA_REQUIRED_SCOPE=access_as_user`. The backend checks signature, tenant, issuer, API audience, calling SPA, scope, and allowed user object ID. The frontend signs in with MSAL and sends the bearer token on API calls.
+
+### 3. Provision persistent data services
+
+Create an Azure Database for PostgreSQL database and a private Azure Storage blob container. The connection string and database URL must be supplied as Container App secrets or Key Vault references, not in Git or the frontend. Set:
+
+| Backend setting | Value |
+| --- | --- |
+| `APP_ENV` | `production` |
+| `DATABASE_URL` | `postgresql+psycopg://...` for the private PostgreSQL database |
+| `AZURE_STORAGE_CONNECTION_STRING` | Secret for the storage account |
+| `AZURE_STORAGE_CONTAINER` | The private blob container name |
+| `CORS_ORIGINS` | Comma-separated exact HTTPS origins for the SWA hostname and custom domain |
+| `ENABLE_SCHEDULER` | `true` for the built-in 08:00 and 20:00 IST refresh, or `false` if you run it elsewhere |
+| `GROQ_API_KEY` | A newly rotated Groq key, stored as a backend secret; blank uses the local parser |
+
+To preserve the current local workspace, stop the app, create an untracked `data/azure-migration.env` with the target `DATABASE_URL`, `AZURE_STORAGE_CONNECTION_STRING`, and `AZURE_STORAGE_CONTAINER`, and run:
+
+```powershell
+& .\.venv\Scripts\python.exe -m backend.migrate_to_azure --env-file data/azure-migration.env
+```
+
+The migration copies every SQLite table plus all stored master résumé and tailored PDF/DOCX files. It refuses a nonempty PostgreSQL target. Keep the local `data` backup until production records and downloads are verified.
+
+### 4. Deploy the FastAPI container
+
+Deploy the repository's `Dockerfile` to Azure Container Apps. The image listens on port `8000`, exposes `/health` for liveness and `/ready` to check PostgreSQL and Blob Storage. Enable HTTPS ingress. When the built-in scheduler is enabled, keep the app at **one minimum and one maximum replica** and one Uvicorn worker; additional replicas would run duplicate refreshes. Container Apps supports HTTPS ingress and runtime secrets. [Container Apps overview](https://learn.microsoft.com/en-us/azure/container-apps/overview), [Container Apps secrets](https://learn.microsoft.com/en-us/azure/container-apps/manage-secrets).
+
+After the API starts, verify `https://<api-host>/health`. Copy that API origin with no trailing slash.
+
+### 5. Configure the Static Web Apps build
+
+In GitHub **Settings → Secrets and variables → Actions**, add:
+
+- Secret `AZURE_STATIC_WEB_APPS_API_TOKEN`: the deployment token for this Static Web App.
+- Variables `VITE_API_BASE` (API HTTPS origin), `VITE_ENTRA_TENANT_ID`, `VITE_ENTRA_CLIENT_ID` (SPA client ID), and `VITE_ENTRA_API_SCOPE` (`api://<API-client-id>/access_as_user`).
+
+Push to `main`. The workflow builds and deploys the UI with those public values; API credentials stay in Container Apps. Azure Static Web Apps can connect to separately hosted APIs, while its managed API is Azure Functions rather than this FastAPI service. [Static Web Apps API options](https://learn.microsoft.com/en-us/azure/static-web-apps/apis-overview).
+
+### 6. Verify before using personal data
+
+Open the production URL, sign in with the allowed Entra account, load jobs, upload the master résumé, generate and download a pack, update the tracker, and run a source refresh. Confirm PostgreSQL records and Blob objects persist after a new Container Apps revision. Enable PostgreSQL backups and Blob soft-delete/versioning before importing personal documents. Never put the Groq key or database/storage credentials in a `VITE_*` variable.
+
+The manifest and service worker are included. On Android or iOS, open the deployed HTTPS site and choose **Install app / Add to Home Screen**.
 
 ## Social hiring posts
 

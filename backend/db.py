@@ -7,8 +7,11 @@ from .models import Base
 
 load_dotenv()
 URL=os.getenv('DATABASE_URL','sqlite:///./data/career_compass.db')
-Path('./data').mkdir(exist_ok=True)
-engine=create_engine(URL,connect_args={'check_same_thread':False,'timeout':60} if URL.startswith('sqlite') else {})
+if URL.startswith('postgresql://'):
+    URL=URL.replace('postgresql://','postgresql+psycopg://',1)
+if URL.startswith('sqlite'):
+    Path('./data').mkdir(exist_ok=True)
+engine=create_engine(URL,connect_args={'check_same_thread':False,'timeout':60} if URL.startswith('sqlite') else {},pool_pre_ping=True)
 Session=sessionmaker(engine,expire_on_commit=False)
 def init_db():
     if engine.dialect.name=='sqlite':

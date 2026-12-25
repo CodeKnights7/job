@@ -404,15 +404,16 @@ def match(job,candidate_text=''):
 
 def index_resume(db, force=False):
     resume=db.scalar(select(Resume).where(Resume.is_master==True).order_by(Resume.id.desc()))
-    version=f"roles-v5:{resume.id if resume else 0}:{date.today():%Y-%m}"
+    version=f"roles-v6:{resume.id if resume else 0}:{date.today():%Y-%m}"
     state=db.get(IndexState,'match')
     if force or not state or state.value!=version:
         if resume and resume.path.lower().endswith('.docx'):
-            from pathlib import Path
+            from io import BytesIO
             from docx import Document
             from .application_pack import docx_text
-            if Path(resume.path).is_file():
-                resume.extracted_text=docx_text(Document(resume.path)) or resume.extracted_text
+            from .storage import store
+            if store.exists(resume.path):
+                resume.extracted_text=docx_text(Document(BytesIO(store.read_bytes(resume.path)))) or resume.extracted_text
         for job in db.scalars(select(Job).execution_options(yield_per=128)):
             index_job(job,resume.extracted_text if resume else '')
         db.merge(IndexState(key='match',value=version))

@@ -55,15 +55,17 @@ def docx_text(doc):
     return '\n'.join(lines)
 
 
-def tailored_summary(job):
-    title=(job.title or '').casefold()
-    context=(job.description or '').casefold()
-    fde=any(token in title+' '+context for token in ('forward deployed','customer-facing','customer facing','embedded with customers'))
-    nlp=any(token in title for token in ('nlp','natural language'))
-    genai=any(token in title for token in ('gen ai','generative ai'))
-    llm=any(token in title+' '+context for token in ('llm','rag','agentic'))
-    applied=any(token in title for token in ('applied ai','applied machine learning'))
-    software=any(token in title for token in ('software engineer','backend engineer','platform engineer'))
+def tailored_summary(job,base=''):
+    title=str(getattr(job,'title','') or '')
+    context=str(getattr(job,'description','') or '')
+    title_fold=title.casefold()
+    context=context.casefold()
+    fde=any(token in title_fold+' '+context for token in ('forward deployed','customer-facing','customer facing','embedded with customers'))
+    nlp=any(token in title_fold for token in ('nlp','natural language'))
+    genai=any(token in title_fold for token in ('gen ai','generative ai'))
+    llm=any(token in title_fold+' '+context for token in ('llm','rag','agentic'))
+    applied=any(token in title_fold for token in ('applied ai','applied machine learning'))
+    software=any(token in title_fold for token in ('software engineer','backend engineer','platform engineer'))
     opener='I build AI systems that go all the way to production — not prototypes that stay in a notebook.'
     if fde:
         body=('I like taking a practical problem from the people who have it through implementation and deployment. '
@@ -96,9 +98,12 @@ def tailored_summary(job):
               'I use DeepEval when evaluating LLM outputs and keep critical calculations in deterministic backend code. '
               'I’m looking for an AI software engineering role focused on reliable services and complete product delivery.')
     else:
+        opening=next((sentence.strip() for line in base.splitlines() if line.strip().casefold().startswith('i ')
+                      for sentence in re.split(r'(?<=[.!?])\s+',line.strip()) if sentence.strip()),'')
+        opening=(' '+opening) if opening and opening!=opener else ''
         body=('My work spans LLM applications, retrieval, applied machine learning and backend engineering. '
-              'I have built and delivered customer-facing AI projects, and I focus on evaluation, grounded outputs and practical deployment. '
-              'I’m looking for an AI engineering role where I can take a real problem through implementation and into production.')
+              'I have built and delivered customer-facing AI projects, and I focus on evaluation, grounded outputs and practical deployment.'+
+              opening+f' I’m looking for a {title or "related AI engineering"} role where I can take a real problem through implementation and into production.')
     return opener+' '+body
 
 
@@ -114,7 +119,7 @@ def materials(base,job,matched):
                 if re.search(r'\b(built|delivered|implemented|designed|reduced|developed|evaluated|led|achieved|trained|optimized|created|shipped|automated|modeled|deployed|improved|mentored)\b',sentence,re.I):
                     facts.append((weight,sentence.strip('• \t')))
     facts=list(dict.fromkeys(line for _,line in sorted(facts,key=lambda x:-x[0])))[:5]
-    summary=tailored_summary(job)
+    summary=tailored_summary(job,base)
     answer='\n'.join(facts[:2]) or 'Add a verified project example during review.'
     links=list(dict.fromkeys(x.rstrip('.,;)') for x in re.findall(r'(?:https?://[^\s|]+|(?:github\.com|huggingface\.co|linkedin\.com/in)/[\w./-]+)',base,re.I)))
     why=f'I am applying for the {job.title} role at {job.company}.'

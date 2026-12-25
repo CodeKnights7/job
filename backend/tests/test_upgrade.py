@@ -61,7 +61,8 @@ class ParsingTests(unittest.TestCase):
         self.assertIn('Professional Summary',material['resume_text'])
         self.assertNotIn('Target role:',material['resume_text'])
         self.assertNotIn('Relevant skills:',material['resume_text'])
-        self.assertIn('hands-on experience in LLMs, Python',material['summary'])
+        self.assertTrue(material['summary'].startswith('I build AI systems that go all the way to production'))
+        self.assertIn('generative AI applications',material['summary'])
 
     def test_salary_and_work_authorization(self):
         self.assertEqual(annual_salary({'salaryRange':{'min':1200000,'max':1500000,'currency':'INR','interval':'per-year'}})['salary_max'],15)
