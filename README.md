@@ -110,7 +110,7 @@ This project now has a production backend path: Microsoft Entra access-token val
 
 ### 1. Create the Static Web App and note its URL
 
-Create an Azure Static Web App connected to this GitHub repository and `main`. Use app location `frontend`, leave API location blank, and set output location `dist`. The checked-in workflow is `.github/workflows/azure-static-web-apps.yml`; its `VITE_*` values are build-time public configuration. Azure's build settings describe these path values in the [Static Web Apps build guide](https://learn.microsoft.com/en-us/azure/static-web-apps/build-configuration?tabs=github-actions).
+Create an Azure Static Web App connected to this GitHub repository and `main`. Use app location `frontend`, leave API location blank, and set output location `dist`. The checked-in workflow is `.github/workflows/azure-static-web-apps-green-sky-0d233af10.yml`; its `VITE_*` values are build-time public configuration. Azure's build settings describe these path values in the [Static Web Apps build guide](https://learn.microsoft.com/en-us/azure/static-web-apps/build-configuration?tabs=github-actions).
 
 Copy the generated HTTPS hostname, for example `https://<name>.azurestaticapps.net`. Add your custom domain later through **Settings → Custom domains** and include both origins in `CORS_ORIGINS` and the Entra SPA redirect URIs. Azure can issue HTTPS certificates for the generated and supported custom domains. [Custom-domain setup](https://learn.microsoft.com/en-us/azure/static-web-apps/custom-domain).
 
